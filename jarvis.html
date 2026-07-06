@@ -42,6 +42,29 @@
   #setup { padding: 10px; background: #1a1d24; border-radius: 10px; margin-bottom: 12px; }
   #setup input { width: 100%; padding: 8px; margin-top: 6px; border-radius: 8px; border: none; background: #0f1115; color: #eee; }
   #setup label { font-size: 13px; color: #999; }
+  #healthBar { display: flex; gap: 8px; margin-bottom: 12px; }
+  #healthBar button { flex: 1; background: #2d323c; font-size: 14px; padding: 10px; }
+  .hidden { display: none !important; }
+  #hrPanel, #checkinPanel {
+    background: #1a1d24; border-radius: 12px; padding: 16px; margin-bottom: 12px;
+  }
+  #hrStatus { font-size: 14px; color: #ccc; margin-bottom: 10px; }
+  #hrResult { font-size: 22px; color: #4da3ff; font-weight: bold; margin-bottom: 10px; min-height: 28px; }
+  #checkinPanel label { display: block; font-size: 13px; color: #999; margin-top: 10px; margin-bottom: 4px; }
+  #checkinPanel input, #checkinPanel select {
+    width: 100%; padding: 10px; border-radius: 8px; border: none;
+    background: #0f1115; color: #eee; font-size: 15px; box-sizing: border-box;
+  }
+  #hrPanel button, #checkinPanel button { margin-top: 12px; width: 100%; }
+  #explorePanel {
+    background: #1a1d24; border-radius: 12px; padding: 16px; margin-bottom: 12px;
+  }
+  #exploreVideo, #exploreSnapshot {
+    width: 100%; border-radius: 10px; margin-bottom: 10px; max-height: 320px; object-fit: cover; background: #000;
+  }
+  #exploreStatus { font-size: 14px; color: #ccc; margin-bottom: 10px; }
+  #exploreButtons { display: flex; flex-direction: column; gap: 8px; }
+  #exploreButtons button { width: 100%; }
 </style>
 </head>
 <body>
@@ -55,10 +78,55 @@
 
 <div id="chat"></div>
 
+<div id="healthBar">
+  <button id="hrBtn">❤️ Heart Rate</button>
+  <button id="checkinBtn">📝 Daily Check-in</button>
+  <button id="exploreBtn">📷 Explore Object</button>
+</div>
+
+<div id="explorePanel" class="hidden">
+  <video id="exploreVideo" autoplay playsinline muted></video>
+  <canvas id="exploreCanvas" class="hidden"></canvas>
+  <img id="exploreSnapshot" class="hidden">
+  <div id="exploreStatus">Point the camera at an object, then tap Capture.</div>
+  <div id="exploreButtons">
+    <button id="captureBtn">📸 Capture</button>
+    <button id="retakeBtn" class="hidden">🔄 Retake</button>
+    <button id="explainInsideBtn" class="hidden">🔍 Explain what's inside</button>
+    <button id="exploreCloseBtn">Close</button>
+  </div>
+</div>
+
+<div id="hrPanel" class="hidden">
+  <video id="hrVideo" autoplay playsinline muted style="display:none;"></video>
+  <canvas id="hrCanvas" width="20" height="20" style="display:none;"></canvas>
+  <div id="hrStatus">Place your fingertip gently over the rear camera lens, covering it fully. Keep still.</div>
+  <div id="hrResult"></div>
+  <button id="hrCancelBtn">Cancel</button>
+</div>
+
+<div id="checkinPanel" class="hidden">
+  <label>Hours of sleep last night</label>
+  <input type="number" id="sleepHours" min="0" max="14" step="0.5" placeholder="e.g. 6.5">
+  <label>Energy level today</label>
+  <select id="energyLevel">
+    <option value="1">Very low</option>
+    <option value="2">Low</option>
+    <option value="3" selected>Okay</option>
+    <option value="4">Good</option>
+    <option value="5">Great</option>
+  </select>
+  <label>Anything on your mind? (optional)</label>
+  <input type="text" id="moodNote" placeholder="e.g. stressed about exams, skipped gym">
+  <button id="checkinSaveBtn">Save Check-in</button>
+  <button id="checkinCancelBtn">Cancel</button>
+</div>
+
 <div id="controls">
   <input type="text" id="textInput" placeholder="Type or tap mic to speak...">
   <button id="micBtn">🎤</button>
   <button id="sendBtn">Send</button>
+  <button id="stopBtn">⏹</button>
 </div>
 
 <script>
@@ -70,6 +138,31 @@ const apiKeyInput = document.getElementById('apiKey');
 
 let history = [];
 let memory = JSON.parse(localStorage.getItem('jarvis_memory') || '{"topics_covered":[],"notes":[]}');
+let healthLog = JSON.parse(localStorage.getItem('jarvis_health_log') || '[]');
+
+function saveHealthEntry(entry) {
+  entry.date = new Date().toISOString();
+  healthLog.push(entry);
+  if (healthLog.length > 30) healthLog = healthLog.slice(-30); // keep last 30 entries
+  localStorage.setItem('jarvis_health_log', JSON.stringify(healthLog));
+}
+
+function getHealthContext() {
+  if (healthLog.length === 0) return '';
+  const recent = healthLog.slice(-7); // last 7 entries
+  const lines = recent.map(e => {
+    const parts = [];
+    if (e.heartRate) parts.push(`HR: ${e.heartRate} bpm`);
+    if (e.sleepHours !== undefined) parts.push(`Sleep: ${e.sleepHours}h`);
+    if (e.energy) parts.push(`Energy: ${e.energy}/5`);
+    if (e.mood) parts.push(`Note: ${e.mood}`);
+    return `- ${new Date(e.date).toLocaleDateString()}: ${parts.join(', ')}`;
+  });
+  return `\n\nRecent health check-ins (self-reported by user, use only for general wellness conversation, not medical diagnosis):\n${lines.join('\n')}\n` +
+    `If relevant, you may gently comment on patterns (e.g. low sleep, low energy trend) and suggest general routine/diet improvements. ` +
+    `Never give specific medical advice, exact diet plans with numbers, or diagnose anything - suggest they see a doctor for real medical concerns. ` +
+    `You are not a doctor.`;
+}
 
 const savedKey = localStorage.getItem('jarvis_api_key');
 if (savedKey) apiKeyInput.value = savedKey;
@@ -102,7 +195,7 @@ async function callGemini(userText) {
     ? `\n\nWhat you know about this user so far:\nTopics already discussed: ${memory.topics_covered.join(', ') || 'none yet'}\nNotes: ${memory.notes.join('; ') || 'none yet'}`
     : '';
 
-  const systemInstruction = "You are a friendly tutor. Default to Hinglish - a natural mix of Hindi and English, the way Indian students talk casually. But if the user writes in pure English, respond in English. Always match the user's language style. Keep answers short and conversational, like a friend explaining, not a textbook. Address the user respectfully (aap, not tu). After explaining something, casually check if they understood, jaise 'samajh aaya?' or ask if they want to go deeper. Keep responses to 3-4 sentences max unless asked for more detail." + memoryContext;
+  const systemInstruction = "You are a friendly tutor and wellness companion. Default to Hinglish - a natural mix of Hindi and English, the way Indian students talk casually. But if the user writes in pure English, respond in English. Always match the user's language style. Keep answers short and conversational, like a friend explaining, not a textbook. Address the user respectfully (aap, not tu). After explaining something, casually check if they understood, jaise 'samajh aaya?' or ask if they want to go deeper. Keep responses to 3-4 sentences max unless asked for more detail." + memoryContext + getHealthContext();
 
   history.push({ role: "user", parts: [{ text: userText }] });
 
@@ -135,6 +228,19 @@ async function sendMessage() {
   addMessage(text, 'user');
   textInput.value = '';
 
+  // Immediate stop command - interrupts everything right away
+  const lower = text.toLowerCase();
+  const stopWords = ['stop', 'stop karo', 'ruko', 'wait', 'shut up', 'band karo', 'chup', 'रुको', 'स्टॉप', 'बंद करो'];
+  if (stopWords.some(w => lower.includes(w))) {
+    speechSynthesis.cancel(); // stop speaking immediately
+    if (recognition) {
+      try { recognition.stop(); } catch (e) {}
+    }
+    micBtn.classList.remove('listening');
+    addMessage("Okay, stopped.", 'jarvis');
+    return;
+  }
+
   const reply = await callGemini(text);
   if (reply) {
     addMessage(reply, 'jarvis');
@@ -156,6 +262,15 @@ async function sendMessage() {
 sendBtn.addEventListener('click', sendMessage);
 textInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMessage(); });
 
+document.getElementById('stopBtn').addEventListener('click', () => {
+  speechSynthesis.cancel();
+  if (recognition) {
+    try { recognition.stop(); } catch (e) {}
+  }
+  micBtn.classList.remove('listening');
+  addMessage("Okay, stopped.", 'jarvis');
+});
+
 // Voice input using Web Speech API
 let recognition;
 if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
@@ -166,6 +281,15 @@ if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
 
   recognition.onresult = (event) => {
     const transcript = event.results[0][0].transcript;
+    const lower = transcript.trim().toLowerCase();
+    const stopWords = ['stop', 'band karo', 'ruko', 'chup', 'rukho'];
+    if (stopWords.some(w => lower === w || lower.startsWith(w + ' ') || lower.endsWith(' ' + w))) {
+      speechSynthesis.cancel();
+      try { recognition.stop(); } catch (e) {}
+      micBtn.classList.remove('listening');
+      addMessage("Okay, stopped.", 'jarvis');
+      return;
+    }
     textInput.value = transcript;
     sendMessage();
   };
@@ -194,6 +318,337 @@ window.addEventListener('load', () => {
     }, 800);
   }
 });
+
+// ---------- Heart Rate via camera (PPG) ----------
+const hrBtn = document.getElementById('hrBtn');
+const hrPanel = document.getElementById('hrPanel');
+const hrVideo = document.getElementById('hrVideo');
+const hrCanvas = document.getElementById('hrCanvas');
+const hrStatus = document.getElementById('hrStatus');
+const hrResult = document.getElementById('hrResult');
+const hrCancelBtn = document.getElementById('hrCancelBtn');
+
+let hrStream = null;
+let hrMeasuring = false;
+
+hrBtn.addEventListener('click', startHeartRateMeasurement);
+hrCancelBtn.addEventListener('click', stopHeartRateMeasurement);
+
+async function startHeartRateMeasurement() {
+  hrPanel.classList.remove('hidden');
+  hrResult.textContent = '';
+  hrStatus.textContent = 'Place your fingertip gently over the rear camera lens, covering it fully. Keep still.';
+
+  try {
+    hrStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } }
+    });
+    hrVideo.srcObject = hrStream;
+
+    // Try to turn on the flashlight (torch) if supported
+    const track = hrStream.getVideoTracks()[0];
+    const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+    if (capabilities.torch) {
+      try { await track.applyConstraints({ advanced: [{ torch: true }] }); } catch (e) {}
+    } else {
+      hrStatus.textContent += ' (Flashlight not available on this device - measuring with ambient light, cover the lens fully.)';
+    }
+
+    hrMeasuring = true;
+    setTimeout(() => runHeartRateSampling(track), 1500); // small delay to let camera stabilize
+  } catch (err) {
+    hrStatus.textContent = 'Could not access camera: ' + err.message;
+  }
+}
+
+function runHeartRateSampling(track) {
+  if (!hrMeasuring) return;
+  hrStatus.textContent = 'Measuring... hold still for 15 seconds.';
+  const ctx = hrCanvas.getContext('2d');
+  const samples = [];
+  const startTime = Date.now();
+  const duration = 15000;
+
+  function sampleFrame() {
+    if (!hrMeasuring) return;
+    const elapsed = Date.now() - startTime;
+    if (elapsed >= duration) {
+      finishSampling(samples, track);
+      return;
+    }
+    try {
+      ctx.drawImage(hrVideo, 0, 0, 20, 20);
+      const frame = ctx.getImageData(0, 0, 20, 20).data;
+      let redSum = 0;
+      for (let i = 0; i < frame.length; i += 4) redSum += frame[i]; // red channel
+      const avgRed = redSum / (frame.length / 4);
+      samples.push({ t: elapsed, v: avgRed });
+    } catch (e) {}
+    requestAnimationFrame(sampleFrame);
+  }
+  requestAnimationFrame(sampleFrame);
+}
+
+function finishSampling(samples, track) {
+  if (capabilitiesHasTorch(track)) {
+    try { track.applyConstraints({ advanced: [{ torch: false }] }); } catch (e) {}
+  }
+
+  if (samples.length < 30) {
+    hrStatus.textContent = 'Not enough data, try again with steady finger placement.';
+    hrResult.textContent = '';
+    stopCameraOnly();
+    return;
+  }
+
+  // Smooth signal with simple moving average
+  const smoothed = [];
+  const windowSize = 3;
+  for (let i = 0; i < samples.length; i++) {
+    let sum = 0, count = 0;
+    for (let j = Math.max(0, i - windowSize); j <= Math.min(samples.length - 1, i + windowSize); j++) {
+      sum += samples[j].v; count++;
+    }
+    smoothed.push({ t: samples[i].t, v: sum / count });
+  }
+
+  const values = smoothed.map(s => s.v);
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  const std = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
+  const threshold = mean + std * 0.3;
+
+  // Peak detection with minimum distance (avoid detecting >200bpm noise)
+  const peaks = [];
+  const minDistanceMs = 300;
+  for (let i = 1; i < smoothed.length - 1; i++) {
+    const p = smoothed[i];
+    if (p.v > threshold && p.v > smoothed[i - 1].v && p.v > smoothed[i + 1].v) {
+      if (peaks.length === 0 || p.t - peaks[peaks.length - 1] > minDistanceMs) {
+        peaks.push(p.t);
+      }
+    }
+  }
+
+  if (peaks.length < 3) {
+    hrStatus.textContent = 'Could not detect a clear pulse. Try covering the lens fully and hold very still.';
+    hrResult.textContent = '';
+    stopCameraOnly();
+    return;
+  }
+
+  const intervals = [];
+  for (let i = 1; i < peaks.length; i++) intervals.push(peaks[i] - peaks[i - 1]);
+  const avgInterval = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+  const bpm = Math.round(60000 / avgInterval);
+
+  if (bpm < 40 || bpm > 180) {
+    hrStatus.textContent = 'Reading looks unreliable, try again holding steady.';
+    hrResult.textContent = '';
+  } else {
+    hrStatus.textContent = 'Done! (Estimate only, not medical-grade)';
+    hrResult.textContent = `${bpm} bpm`;
+    saveHealthEntry({ heartRate: bpm });
+  }
+  stopCameraOnly();
+}
+
+function capabilitiesHasTorch(track) {
+  try {
+    return track.getCapabilities && track.getCapabilities().torch;
+  } catch (e) { return false; }
+}
+
+function stopCameraOnly() {
+  if (hrStream) {
+    hrStream.getTracks().forEach(t => t.stop());
+    hrStream = null;
+  }
+}
+
+function stopHeartRateMeasurement() {
+  hrMeasuring = false;
+  stopCameraOnly();
+  hrPanel.classList.add('hidden');
+}
+
+// ---------- Daily Check-in ----------
+const checkinBtn = document.getElementById('checkinBtn');
+const checkinPanel = document.getElementById('checkinPanel');
+const checkinSaveBtn = document.getElementById('checkinSaveBtn');
+const checkinCancelBtn = document.getElementById('checkinCancelBtn');
+
+checkinBtn.addEventListener('click', () => {
+  hrPanel.classList.add('hidden');
+  stopHeartRateMeasurement();
+  checkinPanel.classList.remove('hidden');
+});
+
+checkinCancelBtn.addEventListener('click', () => {
+  checkinPanel.classList.add('hidden');
+});
+
+checkinSaveBtn.addEventListener('click', () => {
+  const sleep = parseFloat(document.getElementById('sleepHours').value);
+  const energy = parseInt(document.getElementById('energyLevel').value);
+  const mood = document.getElementById('moodNote').value.trim();
+
+  const entry = { energy };
+  if (!isNaN(sleep)) entry.sleepHours = sleep;
+  if (mood) entry.mood = mood;
+
+  saveHealthEntry(entry);
+  checkinPanel.classList.add('hidden');
+  document.getElementById('sleepHours').value = '';
+  document.getElementById('moodNote').value = '';
+
+  addMessage("Check-in saved. Ask me anytime how you're doing or for routine advice - I'll factor this in.", 'jarvis');
+});
+
+// ---------- Explore Object (camera vision) ----------
+const exploreBtn = document.getElementById('exploreBtn');
+const explorePanel = document.getElementById('explorePanel');
+const exploreVideo = document.getElementById('exploreVideo');
+const exploreCanvas = document.getElementById('exploreCanvas');
+const exploreSnapshot = document.getElementById('exploreSnapshot');
+const exploreStatus = document.getElementById('exploreStatus');
+const captureBtn = document.getElementById('captureBtn');
+const retakeBtn = document.getElementById('retakeBtn');
+const explainInsideBtn = document.getElementById('explainInsideBtn');
+const exploreCloseBtn = document.getElementById('exploreCloseBtn');
+
+let exploreStream = null;
+let capturedImageBase64 = null;
+
+exploreBtn.addEventListener('click', async () => {
+  hrPanel.classList.add('hidden');
+  stopHeartRateMeasurement();
+  checkinPanel.classList.add('hidden');
+  explorePanel.classList.remove('hidden');
+  resetExplorePanel();
+
+  try {
+    exploreStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } }
+    });
+    exploreVideo.srcObject = exploreStream;
+    exploreVideo.classList.remove('hidden');
+    exploreSnapshot.classList.add('hidden');
+  } catch (err) {
+    exploreStatus.textContent = 'Could not access camera: ' + err.message;
+  }
+});
+
+function resetExplorePanel() {
+  exploreStatus.textContent = 'Point the camera at an object, then tap Capture.';
+  captureBtn.classList.remove('hidden');
+  retakeBtn.classList.add('hidden');
+  explainInsideBtn.classList.add('hidden');
+  capturedImageBase64 = null;
+}
+
+exploreCloseBtn.addEventListener('click', () => {
+  if (exploreStream) {
+    exploreStream.getTracks().forEach(t => t.stop());
+    exploreStream = null;
+  }
+  explorePanel.classList.add('hidden');
+});
+
+captureBtn.addEventListener('click', async () => {
+  const ctx = exploreCanvas.getContext('2d');
+  exploreCanvas.width = exploreVideo.videoWidth;
+  exploreCanvas.height = exploreVideo.videoHeight;
+  ctx.drawImage(exploreVideo, 0, 0);
+  const dataUrl = exploreCanvas.toDataURL('image/jpeg', 0.8);
+  capturedImageBase64 = dataUrl.split(',')[1];
+
+  exploreSnapshot.src = dataUrl;
+  exploreSnapshot.classList.remove('hidden');
+  exploreVideo.classList.add('hidden');
+  captureBtn.classList.add('hidden');
+  retakeBtn.classList.remove('hidden');
+
+  if (exploreStream) {
+    exploreStream.getTracks().forEach(t => t.stop());
+    exploreStream = null;
+  }
+
+  exploreStatus.textContent = 'Identifying...';
+  const reply = await askAboutImage(
+    "Identify what this object is. Briefly explain what it is and its main purpose, in Hinglish tutor style, 2-3 sentences."
+  );
+  if (reply) {
+    exploreStatus.textContent = 'Done.';
+    addMessage(reply, 'jarvis');
+    speak(reply);
+    explainInsideBtn.classList.remove('hidden');
+  }
+});
+
+retakeBtn.addEventListener('click', async () => {
+  resetExplorePanel();
+  exploreSnapshot.classList.add('hidden');
+  try {
+    exploreStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } }
+    });
+    exploreVideo.srcObject = exploreStream;
+    exploreVideo.classList.remove('hidden');
+  } catch (err) {
+    exploreStatus.textContent = 'Could not access camera: ' + err.message;
+  }
+});
+
+explainInsideBtn.addEventListener('click', async () => {
+  exploreStatus.textContent = 'Thinking...';
+  const reply = await askAboutImage(
+    "Based on what kind of object this is, explain in Hinglish tutor style what its typical internal parts/components are and how it generally works inside. " +
+    "IMPORTANT: Be clear this is a general educational explanation of how this type of device usually works, not a literal scan of this specific item's actual insides " +
+    "(mention this once, briefly, naturally). Keep it conversational, break down 3-4 key internal parts and their function."
+  );
+  if (reply) {
+    exploreStatus.textContent = 'Done.';
+    addMessage(reply, 'jarvis');
+    speak(reply);
+  }
+});
+
+async function askAboutImage(promptText) {
+  const apiKey = apiKeyInput.value.trim();
+  if (!apiKey) {
+    addMessage("Please paste your Gemini API key above first.", 'jarvis');
+    return null;
+  }
+  if (!capturedImageBase64) {
+    addMessage("No image captured yet.", 'jarvis');
+    return null;
+  }
+
+  try {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{
+          role: "user",
+          parts: [
+            { text: promptText },
+            { inline_data: { mime_type: "image/jpeg", data: capturedImageBase64 } }
+          ]
+        }]
+      })
+    });
+    const data = await response.json();
+    if (data.error) {
+      addMessage("Error: " + data.error.message, 'jarvis');
+      return null;
+    }
+    return data.candidates[0].content.parts[0].text;
+  } catch (err) {
+    addMessage("Connection error: " + err.message, 'jarvis');
+    return null;
+  }
+}
 </script>
 
 </body>
